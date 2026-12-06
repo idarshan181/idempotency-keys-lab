@@ -16,7 +16,7 @@ Run mode: two lanes. Lane A is the backend chain T1 to T4. Lane B is T5, built i
 | T1 | Hash and validation | T0 | A | done | 9013164 |
 | T2 | Charge service on MemStore | T1 | A | done | 4513b9c |
 | T3 | PgStore, routes, SSE, faults | T2 | A | done | ff678d7 |
-| T4 | Integration tests | T3 | A | todo | |
+| T4 | Integration tests | T3 | A | done | 1b01383 |
 | T5 | Visualiser | T0 | B | todo | |
 
 ## What each ticket delivers
@@ -47,3 +47,4 @@ Done when the brief's walkthrough steps 1–6 run in the browser on `localhost:8
 - T1: `validateCharge` returns `{ok, value}` with the currency lowercased; `canonicalJson` drops `undefined` object fields like `JSON.stringify` does.
 - T2: `ChargeService` deps are `{store, clock, events, crash, sleep, config}`. The owner path rethrows `CrashSignal` and never deletes the key for it. Expiry also unlinks `charges.idempotency_key` (PLAN decision 9), so `PgStore.deleteKeysOlderThan` must do both in one transaction. `serialiseCharge` is exported; the integration tests can use it to compare bodies. Mutation check: removing the takeover recovery check, body binding, crash rethrow, key delete on error, or the CAS each fails exactly one test.
 - T3: `PgStore` lives in `src/pgStore.ts` (exports `SCHEMA`, `migrate()`). `buildApp({service, bus, vizDir})`. Fastify AJV runs with `coerceTypes: false`, so `"true"` is a 400 on `/api/faults`. Errors are `{"error"}`; 5xx bodies are always `Internal error`. Smoke-tested on the Docker stack: replay, 422, 5 parallel (1×201, 4×409), drop then replay, crash then restart then 409.
+- T4: `make test-int` takes about 5 s (testcontainers pulls `postgres:18-alpine` once). The blocked npm install scripts did not matter. The takeover race is tested at the store level, where it is deterministic.
