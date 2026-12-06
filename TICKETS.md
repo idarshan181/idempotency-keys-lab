@@ -1,0 +1,45 @@
+# Tickets: Idempotency keys lab
+
+Vertical slices from [PLAN.md](PLAN.md). A ticket starts only when every ticket in "Blocked by" is done.
+
+How to work a ticket:
+1. Set its status to `in progress`.
+2. Write the failing tests first, then the code, until the ticket's tests and all earlier tests pass (`make typecheck` and `make test`).
+3. Commit with the ticket id in the message, e.g. `T1: canonical JSON, request hash, validation`.
+4. Set its status to `done`, fill in the commit hash, and add one line to "Notes" for anything the next ticket must know.
+
+Run mode: two lanes. Lane A is the backend chain T1 to T4. Lane B is T5, built in a worktree against the API contract in PLAN.md once T0 is done. Review, merge, verify the walkthrough, then push once at the end.
+
+| # | Ticket | Blocked by | Lane | Status | Commit |
+|---|---|---|---|---|---|
+| T0 | Scaffold | none | – | todo | |
+| T1 | Hash and validation | T0 | A | todo | |
+| T2 | Charge service on MemStore | T1 | A | todo | |
+| T3 | PgStore, routes, SSE, faults | T2 | A | todo | |
+| T4 | Integration tests | T3 | A | todo | |
+| T5 | Visualiser | T0 | B | todo | |
+
+## What each ticket delivers
+
+**T0 Scaffold.** From `~/Developer/system-design`, run `bin/new-project.sh 13 idempotency-keys-lab typescript "Idempotency keys lab"`. It keeps this PLAN.md and TICKETS.md and creates the private GitHub repo. Then add `server/package.json`, `tsconfig.json`, `vitest.config.ts`, `Dockerfile`, and the `app` service in `compose.yaml` as PLAN.md describes. Makefile: `up` adds `--build`; add `test-int`, `typecheck`, `logs`; `dev` stops the app container and runs `node --watch src/main.ts`. Add `LOCK_TIMEOUT_MS`, `KEY_TTL_SECONDS`, `CLEANUP_INTERVAL_MS` to `.env.example`. A stub `buildApp` serves `GET /api/charges` (`[]`) and `viz/` at `/`. Done when `make up` starts both services healthy and `curl localhost:8013/api/charges` returns `[]`.
+
+**T1 Hash and validation.** `hash.ts` and `validate.ts`. Tests 1–3.
+
+**T2 Charge service on MemStore.** `KeyStore` type, `MemStore`, `Clock`/`FakeClock`, `EventSink`, `ChargeService` with the full decision table, faults, mode, TTL expiry. Tests 4–16.
+
+**T3 PgStore, routes, SSE, faults.** `PgStore` with schema; `buildApp` with every route in PLAN.md's HTTP section, SSE, `dropResponse` socket destroy, the cleanup timer and the real `crash` in `main.ts`. Tests 17–21. Done when `make up` serves every route against Postgres.
+
+**T4 Integration tests.** `integration.test.ts` passes against Postgres 18 started by testcontainers (`make test-int`), with every check in PLAN.md's integration list. Add a README section that explains decisions 1 and 3 (the `charges.idempotency_key` column and the TEXT response body).
+
+**T5 Visualiser.** `viz/index.html`, `app.js`, `style.css`, plain JS, no build step. Build the brief's screen against the API contract in PLAN.md:
+- Client panel: amount (default 49900), currency (default `inr`), customer (default `cus_demo`), key field with "New key" (`crypto.randomUUID()`) and a lock to reuse it; "Pay"; "Retry ×3 on error" (backoff 200/400/800 ms on network error, 409 or 5xx); "Send 5 at once" (parallel, same key). Every attempt sends its own `X-Request-Id`.
+- Timeline: one lane per attempt, chips from SSE events matched by `requestId`; a network error draws a broken line at the end of the lane.
+- Ledger: charges newest first, "Charges: N · Unique keys: K" above; rows that share a `client_key` with another row turn red.
+- Keys table: key, status, short hash, age, expires in (ticking locally between refreshes).
+- Top bar: Drop response · Delay 2 s · Crash after charge · Protected mode · Key TTL (60 s / 24 h) · Reset. Switches read `GET /api/state` on load and after the SSE stream reconnects.
+- Inline toasts, no `alert()`. Keyboard reachable controls, visible focus.
+
+Done when the brief's walkthrough steps 1–6 run in the browser on `localhost:8013` without a manual fix.
+
+## Notes
+
