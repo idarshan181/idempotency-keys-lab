@@ -16,11 +16,30 @@ services:
       timeout: 3s
       retries: 20
 
-  # Uncomment when the brief needs it.
-  # redis:
-  #   image: redis:7-alpine
-  #   ports:
-  #     - "127.0.0.1:${REDIS_PORT:-6313}:6379"
+  app:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app}@postgres:5432/${POSTGRES_DB:-app}
+      VIZ_DIR: /srv/viz
+      LOCK_TIMEOUT_MS: ${LOCK_TIMEOUT_MS:-30000}
+      KEY_TTL_SECONDS: ${KEY_TTL_SECONDS:-86400}
+      CLEANUP_INTERVAL_MS: ${CLEANUP_INTERVAL_MS:-10000}
+    ports:
+      - "127.0.0.1:8013:8013"
+    volumes:
+      - ./viz:/srv/viz
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # The crash fault calls process.exit(1); this brings the server back.
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8013/api/charges"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
 
 volumes:
   pgdata:
