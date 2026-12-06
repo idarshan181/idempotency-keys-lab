@@ -30,7 +30,7 @@ body {
 }
 
 h1, h2 { margin: 0; font-weight: 600; }
-h1 { font-size: 16px; white-space: nowrap; }
+h1 { font-size: 20px; white-space: nowrap; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; font-family: var(--mono); }
 small { color: var(--muted); font-weight: 400; }
@@ -162,9 +162,8 @@ input.mono { font-family: var(--mono); font-size: 12px; }
 .chip-bad { background: var(--bad-soft); color: var(--bad); }
 .chip-out { font-weight: 600; border-color: currentColor; }
 .chip-pending { background: transparent; color: var(--muted); border: 1px dashed #c3c8d1; }
-.chip-pending::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: currentColor; animation: pulse 1s infinite; vertical-align: 1px; }
+.chip-pending::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: currentColor; opacity: .5; vertical-align: 1px; }
 .chip-dur { margin-left: 8px; font-size: 11px; color: var(--muted); }
-@keyframes pulse { 50% { opacity: .2; } }
 
 /* Broken line: the request went out, nothing came back */
 .track .chip.chip-broken { margin-left: 46px; }
@@ -183,7 +182,7 @@ input.mono { font-family: var(--mono); font-size: 12px; }
 
 .table-wrap { overflow: auto; flex: 1; border: 1px solid var(--line-soft); border-radius: var(--radius); }
 table { border-collapse: collapse; width: 100%; font-size: 12px; }
-th, td { text-align: left; padding: 5px 7px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
 th { position: sticky; top: 0; background: #f8f9fb; font-weight: 600; color: var(--muted); z-index: 1; }
 td.num { font-variant-numeric: tabular-nums; }
 td .sub { display: block; color: var(--muted); font-size: 11px; }

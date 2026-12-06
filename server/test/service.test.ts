@@ -177,3 +177,32 @@ test("reset clears both tables and faults, keeps mode and TTL", async () => {
     protected: false,
   });
 });
+
+test("lost COMMIT ack: the charge committed but the store threw; the key completes with that charge", async () => {
+  const real = store.createChargeAndComplete.bind(store);
+  store.createChargeAndComplete = async (...args) => {
+    await real(...args);
+    throw new Error("connection reset after COMMIT");
+  };
+  const o = await pay("k1");
+  expect(o).toMatchObject({ status: 201, createdCharge: false });
+  expect(await store.listCharges()).toHaveLength(1);
+  expect((await store.getKey("k1"))?.status).toBe("completed");
+  expect((await pay("k1")).replayed).toBe(true);
+});
+
+test("a charge holding the key without a key row (unique violation) is recovered, not a 500 loop", async () => {
+  await store.insertChargeOnly("k1", "k1", BODY, clock.now());
+  const o = await pay("k1");
+  expect(o.status).toBe(201);
+  expect(await store.listCharges()).toHaveLength(1);
+  expect((await pay("k1")).replayed).toBe(true);
+});
+
+test("the vanished-row fallback emits rejected", async () => {
+  store.insertKey = async () => false;
+  store.getKey = async () => null;
+  const o = await pay("k1");
+  expect(o.status).toBe(500);
+  expect(types(`r${seq}`).at(-1)).toBe("rejected");
+});

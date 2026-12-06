@@ -123,3 +123,10 @@ test("the charges.idempotency_key unique constraint rejects a second charge for 
     /unique/i,
   );
 });
+
+test("a charge holding the key without a key row: the 23505 is recovered, not a 500 loop", async () => {
+  await store.insertChargeOnly("k1", "k1", BODY, clock.now());
+  expect((await pay("k1")).status).toBe(201);
+  expect((await pay("k1")).replayed).toBe(true);
+  expect(await chargeCount()).toBe(1);
+});

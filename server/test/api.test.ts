@@ -42,6 +42,9 @@ test("17: a replay carries Idempotent-Replayed and the same bytes", async () => 
   expect(first.statusCode).toBe(201);
   expect(first.headers["content-type"]).toBe("application/json; charset=utf-8");
   expect(first.headers["idempotent-replayed"]).toBeUndefined();
+  // Fresh socket per request: browsers silently resend a POST when a reused keep-alive
+  // socket dies before any response bytes, which would hide the dropResponse fault.
+  expect(first.headers.connection).toBe("close");
   const again = await pay("k1");
   expect(again.statusCode).toBe(201);
   expect(again.headers["idempotent-replayed"]).toBe("true");

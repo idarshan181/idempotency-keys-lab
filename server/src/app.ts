@@ -37,6 +37,13 @@ export function buildApp({ service, bus, vizDir }: AppDeps) {
     reply.code(status).send({ error: status >= 500 ? "Internal error" : err.message });
   });
 
+  // One socket per API request. When a reused keep-alive socket dies before any response
+  // bytes, browsers silently resend the POST, which would hide the dropResponse fault.
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (req.url.startsWith("/api/")) reply.header("connection", "close");
+    return payload;
+  });
+
   app.post("/api/charges", async (req, reply) => {
     const header = req.headers["idempotency-key"];
     const outcome = await service.charge({

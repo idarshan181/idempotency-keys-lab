@@ -32,12 +32,13 @@ export class CrashSignal extends Error {}
 const ERR_NO_KEY = "Idempotency-Key header required";
 const ERR_REUSED = "Idempotency-Key reused with a different request body";
 const ERR_IN_PROGRESS = "A request with this key is in progress";
+const ERR_INTERNAL = "Internal error";
 
-const json = (status: number, value: unknown, replayed = false, createdCharge = false): ChargeOutcome => ({
+const json = (status: number, value: unknown): ChargeOutcome => ({
   status,
   body: JSON.stringify(value),
-  replayed,
-  createdCharge,
+  replayed: false,
+  createdCharge: false,
 });
 
 // The 201 body. Fixed field order; client_key is for the ledger only, not the API response.
@@ -102,16 +103,20 @@ export class ChargeService {
 
       // The dead owner may have charged before it died. Charging again here is
       // exactly the double charge this whole design exists to prevent.
-      const existing = await this.#d.store.findChargeByKey(key);
-      if (existing) {
-        const body = serialiseCharge(existing);
-        await this.#d.store.completeKey(key, 201, body);
-        this.#emit("response_stored", req, { status: 201, recovered: true });
-        return { status: 201, body, replayed: false, createdCharge: false };
-      }
-      return this.#own(req, key);
+      return (await this.#completeWithExistingCharge(req, key)) ?? this.#own(req, key);
     }
-    return json(500, { error: "Internal error" });
+    console.error(`key ${key}: row vanished twice between insert and read`);
+    return this.#reject(req, 500, ERR_INTERNAL);
+  }
+
+  // If a charge already carries this key, store it as the key's final response.
+  async #completeWithExistingCharge(req: ChargeRequest, key: string): Promise<ChargeOutcome | null> {
+    const existing = await this.#d.store.findChargeByKey(key);
+    if (!existing) return null;
+    const body = serialiseCharge(existing);
+    await this.#d.store.completeKey(key, 201, body);
+    this.#emit("response_stored", req, { status: 201, recovered: true });
+    return { status: 201, body, replayed: false, createdCharge: false };
   }
 
   // We hold the key. Run the charge and store whatever final answer it produces.
@@ -119,16 +124,15 @@ export class ChargeService {
     const { store, clock } = this.#d;
     if (this.#faults.delayMs > 0) await this.#d.sleep(this.#faults.delayMs);
 
-    const v = validateCharge(req.body);
-    if (!v.ok) {
-      // Non-retryable: store it, so every retry of this bad request gets the same 400.
-      const out = json(400, { error: v.error });
-      await store.completeKey(key, out.status, out.body);
-      this.#emit("rejected", req, { status: 400, error: v.error, stored: true });
-      return out;
-    }
-
     try {
+      const v = validateCharge(req.body);
+      if (!v.ok) {
+        // Non-retryable: store it, so every retry of this bad request gets the same 400.
+        const out = json(400, { error: v.error });
+        await store.completeKey(key, out.status, out.body);
+        this.#emit("rejected", req, { status: 400, error: v.error, stored: true });
+        return out;
+      }
       if (this.#faults.crashAfterCharge) {
         // Models a charge sent to an outside processor: it cannot share our DB transaction.
         const charge = await store.insertChargeOnly(key, key, v.value, clock.now());
@@ -141,11 +145,15 @@ export class ChargeService {
       return { status: 201, body, replayed: false, createdCharge: true };
     } catch (err) {
       if (err instanceof CrashSignal) throw err;
-      // Retryable (DB trouble): nothing was committed, so free the key for a clean retry.
       console.error("charge failed", err);
+      // The error alone can't tell us whether the charge happened: the COMMIT may have
+      // succeeded with its ack lost, or another owner's charge may hold the key (unique
+      // violation). Look before freeing the key, or every retry would hit that charge.
+      const recovered = await this.#completeWithExistingCharge(req, key).catch(() => null);
+      if (recovered) return recovered;
+      // Nothing was charged (DB trouble): free the key so a retry starts clean.
       await store.deleteKey(key).catch(() => {});
-      this.#emit("rejected", req, { status: 500, error: "Internal error" });
-      return json(500, { error: "Internal error" });
+      return this.#reject(req, 500, ERR_INTERNAL);
     }
   }
 
