@@ -42,6 +42,7 @@ One deep module, `ChargeService`, holds every rule in the brief's request flow. 
 5. **`dropResponse` drops only responses that created a charge**, never replays or errors. It stays on until switched off. With it on, unprotected mode with "Retry ×3" makes 4 charges, and protected mode makes 1 charge and then replays on the next attempt.
 6. **Validation runs inside the owner path**, after the key row is inserted (brief step 5). A body that fails validation gets 400, stored as the key's final response. A body that is not valid JSON at all is rejected by Fastify before the flow and is not stored.
 7. **Faults, mode and TTL live in memory.** A crash restarts the process, which resets them to defaults: protected mode, no faults, `KEY_TTL_SECONDS`. That makes the crash fault one-shot by nature. The page re-reads state after a reconnect.
+9. **Expiry unlinks the charge.** Found while writing test 15: after a key expires, reusing it would hit the `charges.idempotency_key` UNIQUE constraint on the old charge. `deleteKeysOlderThan` therefore deletes the key rows and sets `idempotency_key = NULL` on their charges in one transaction. The old charge keeps `client_key`, so the ledger still shows it.
 8. **Request correlation.** The page sends `X-Request-Id` (a UUID per attempt). Fastify uses it as `request.id` (`requestIdHeader: 'x-request-id'`), and every SSE event carries it, so the timeline can put each event in the right lane.
 
 ### `ChargeService` (`src/service.ts`)
@@ -107,7 +108,7 @@ Hidden inside `ChargeService`: the decision table, the lock timeout, the takeove
 - `insertKey`: `INSERT INTO idempotency_keys (key, request_hash, status, locked_at, created_at) VALUES ($1,$2,'in_progress',$3,$3) ON CONFLICT DO NOTHING RETURNING key`. Never SELECT first.
 - `takeOver`: `UPDATE idempotency_keys SET locked_at=$3 WHERE key=$1 AND locked_at=$2 AND status='in_progress'`, won when `rowCount = 1`.
 - `createChargeAndComplete`: `BEGIN`, insert the charge `RETURNING *`, serialise it, `UPDATE idempotency_keys SET status='completed', response_code=201, response_body=$body`, `COMMIT`. Roll back on any error.
-- `deleteKeysOlderThan(cutoff)`: `DELETE ... WHERE created_at < $1 RETURNING key`.
+- `deleteKeysOlderThan(cutoff)`: in one transaction, `DELETE ... WHERE created_at < $1 RETURNING key`, then `UPDATE charges SET idempotency_key = NULL WHERE idempotency_key = ANY($keys)` (decision 9).
 
 ### Events (SSE `GET /api/events`)
 
