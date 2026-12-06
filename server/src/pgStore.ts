@@ -62,8 +62,8 @@ export class PgStore implements KeyStore {
     return r.rowCount === 1;
   }
 
-  async completeKey(key: string, code: number, body: string) {
-    await this.#pool.query(
+  async completeKey(key: string, code: number, body: string, q: pg.Pool | pg.PoolClient = this.#pool) {
+    await q.query(
       `UPDATE idempotency_keys SET status = 'completed', response_code = $2, response_body = $3 WHERE key = $1`,
       [key, code, body],
     );
@@ -84,10 +84,7 @@ export class PgStore implements KeyStore {
     return this.#tx(async (c) => {
       const charge = await this.#insertCharge(c, key, clientKey, input, now);
       const body = serialise(charge);
-      await c.query(
-        `UPDATE idempotency_keys SET status = 'completed', response_code = 201, response_body = $2 WHERE key = $1`,
-        [key, body],
-      );
+      await this.completeKey(key, 201, body, c);
       return { charge, body };
     });
   }
