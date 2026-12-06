@@ -139,7 +139,8 @@ server/
     service.ts      ChargeService, outcomes, Faults, Config
     hash.ts         canonicalJson, requestHash
     validate.ts     validateCharge
-    store.ts        KeyStore type, PgStore, schema SQL
+    store.ts        KeyStore type, KeyRow, Charge
+    pgStore.ts      PgStore, schema SQL
     memStore.ts     MemStore
     clock.ts        Clock, systemClock, FakeClock
     events.ts       Event type, EventBus
