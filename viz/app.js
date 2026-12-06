@@ -11,6 +11,9 @@ const lanesById = new Map();
 let keyRows = [];        // last GET /api/keys result
 let keysFetchedAt = 0;   // performance.now() when keyRows arrived; lets ages tick locally
 let apiDown = false;
+let attemptNo = 0;      // A1, A2...: every attempt since the last reset
+// Run number of this worked problem; Reset starts a new one. Kept across reloads.
+let runNo = Number(localStorage.getItem('lab-run')) || 1;
 
 // ---------- small helpers ----------
 
@@ -23,6 +26,16 @@ function el(tag, attrs = {}, ...children) {
   }
   for (const c of children) if (c != null) node.append(c);
   return node;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function icon(id) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#${id}`);
+  svg.append(use);
+  return svg;
 }
 
 const short = (s, n = 8) => (s == null ? '—' : String(s).length > n ? String(s).slice(0, n) + '…' : String(s));
@@ -60,7 +73,7 @@ const clockTime = (iso) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function toast(message, kind = 'info', ms = 4500) {
-  const close = el('button', { type: 'button', 'aria-label': 'Dismiss' }, '×');
+  const close = el('button', { type: 'button', 'aria-label': 'Dismiss' }, icon('i-close'));
   const node = el('div', { class: `toast toast-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, el('span', {}, message), close);
   close.addEventListener('click', () => node.remove());
   $('toasts').append(node);
@@ -190,6 +203,12 @@ function wireTopBar() {
     btn.disabled = true;
     try {
       await api('/api/reset', { method: 'POST' });
+      attemptNo = 0;
+      runNo += 1;
+      localStorage.setItem('lab-run', String(runNo));
+      $('run-no').textContent = String(runNo);
+      $('n-attempts').textContent = '0';
+      $('attempts-part').hidden = true;
       clearTimeline();
       toast('Reset: charges and keys truncated, faults cleared.');
     } catch (err) {
@@ -277,7 +296,10 @@ async function runWithRetry(group, key, body, retry, reqNo) {
 
 async function attemptOnce(group, key, body, meta) {
   const requestId = crypto.randomUUID();
-  const lane = addLane(group, requestId, meta);
+  attemptNo += 1;
+  $('n-attempts').textContent = String(attemptNo);
+  $('attempts-part').hidden = false;
+  const lane = addLane(group, requestId, { ...meta, no: attemptNo });
   const headers = { 'content-type': 'application/json', 'x-request-id': requestId };
   if (key) headers['idempotency-key'] = key;
   const started = performance.now();
@@ -296,11 +318,14 @@ async function attemptOnce(group, key, body, meta) {
   return { status: res.status, replayed };
 }
 
-// ---------- timeline ----------
+// ---------- timeline: worked steps in fixed cells ----------
+
+// Columns never move: every lane has these five cells, and events only fill them in.
+const CELL = { received: 0, key: 1, charge: 2, response: 3, outcome: 4 };
 
 function clearTimeline() {
   lanesById.clear();
-  $('lanes').replaceChildren(el('p', { class: 'empty' }, 'Timeline cleared.'));
+  $('lanes').replaceChildren(el('p', { class: 'empty' }, 'Timeline cleared. Press Pay to start a new worked problem.'));
 }
 
 function addGroup(label, key, body, retry) {
@@ -308,67 +333,85 @@ function addGroup(label, key, body, retry) {
   lanes.querySelector('.empty')?.remove();
   const head = el('div', { class: 'group-head' },
     el('b', {}, label),
-    el('span', {}, 'key ', key ? el('span', { class: 'mono', title: key }, short(key, 13)) : el('em', {}, 'none')),
-    el('span', {}, `${body.amount} ${body.currency} · ${body.customer}`),
+    el('span', {}, 'key ', key ? el('span', { class: 'mono', title: key }, short(key, 13)) : el('em', {}, 'none sent')),
+    el('span', {}, `${majorUnits(body.amount, body.currency)} · ${body.customer}`),
     retry ? el('span', {}, 'retry ×3') : null,
     el('span', {}, new Date().toLocaleTimeString([], { hour12: false })),
+    ...activeFaults().map((f) => el('span', { class: 'fault-tag' }, f)),
   );
   const group = el('div', { class: 'group' }, head);
-  lanes.prepend(group);
+  // Worked steps read top to bottom, A1 first. Follow the newest unless the reader scrolled up.
+  const atEnd = lanes.scrollHeight - lanes.scrollTop - lanes.clientHeight < 40;
+  lanes.append(group);
+  if (atEnd) requestAnimationFrame(() => { lanes.scrollTop = lanes.scrollHeight; });
   // Drop the oldest groups (and their lane lookups) so a long session stays light.
-  for (const old of [...lanes.querySelectorAll('.group')].slice(MAX_GROUPS)) {
+  const groups = [...lanes.querySelectorAll('.group')];
+  for (const old of groups.slice(0, Math.max(0, groups.length - MAX_GROUPS))) {
     for (const lane of old.querySelectorAll('.lane')) lanesById.delete(lane.dataset.rid);
     old.remove();
   }
   return group;
 }
 
-function addLane(group, requestId, { reqNo, attempt, waited }) {
-  const title = [reqNo ? `req ${reqNo}` : null, `attempt ${attempt}`].filter(Boolean).join(' · ');
-  const label = el('div', { class: 'lane-label' },
-    el('b', {}, title),
-    waited ? el('span', {}, ` after ${waited} ms`) : null,
-    el('br'),
-    el('span', { class: 'mono', title: `X-Request-Id ${requestId}` }, short(requestId, 8)),
-  );
-  const chips = el('span', { class: 'chips' });
-  const out = el('span', { class: 'chip chip-pending chip-out' }, 'sent');
-  const lane = el('div', { class: 'lane', 'data-rid': requestId }, label, el('div', { class: 'track' }, chips, out));
+// The faults switched on when the click happened, written into the record.
+function activeFaults() {
+  return [
+    $('sw-drop').checked && 'drop response',
+    $('sw-delay').checked && 'delay 2 s',
+    $('sw-crash').checked && 'crash after charge',
+    !$('sw-protected').checked && 'unprotected',
+  ].filter(Boolean);
+}
+
+function addLane(group, requestId, { reqNo, attempt, waited, no }) {
+  const note = waited ? `+${waited}ms` : reqNo ? `req ${reqNo}` : '';
+  const title = [reqNo ? `request ${reqNo} of 5` : null, `attempt ${attempt}`, waited ? `after ${waited} ms` : null, `X-Request-Id ${requestId}`]
+    .filter(Boolean).join(' · ');
+  const cells = Array.from({ length: 5 }, () => el('span', { class: 'cell' }));
+  const lane = el('div', { class: 'lane', 'data-rid': requestId, title },
+    el('span', { class: 'lane-no' }, `A${no}`, note ? el('small', {}, note) : null), ...cells);
+  // Unprotected mode never looks at the key: say so in its cell, so the double charge has a visible cause.
+  if (!$('sw-protected').checked) setCell(lane, CELL.key, 'Ignored', 'quiet');
+  if ($('sw-delay').checked) lane.dataset.held = '2';
+  if ($('sw-drop').checked) lane.dataset.drop = '1';
+  if ($('sw-crash').checked) lane.dataset.crash = '1';
+  setCell(lane, CELL.outcome, 'sent', 'pending');
   group.append(lane);
   lanesById.set(requestId, lane);
   return lane;
 }
 
-function finishLane(lane, r) {
-  const out = lane.querySelector('.chip-out');
-  const dur = el('span', { class: 'chip-dur' }, `${Math.round(r.ms)} ms`);
-  if (r.network) {
-    out.className = 'chip chip-bad chip-out chip-broken';
-    out.textContent = 'no response';
-    out.title = 'The connection closed before a response arrived (dropped response or server crash).';
-  } else {
-    const ok = r.status >= 200 && r.status < 300;
-    const kind = r.replayed ? 'info' : ok ? 'ok' : r.status === 409 ? 'warn' : 'bad';
-    out.className = `chip chip-${kind} chip-out`;
-    let text = String(r.status);
-    if (r.replayed) text += ' · Idempotent-Replayed';
-    else if (ok && r.json && r.json.id != null) text += ` · charge #${r.json.id}`;
-    out.textContent = text;
-    out.title = (r.json && r.json.error) || r.text || '';
-  }
-  out.after(dur);
+function setCell(lane, index, text, kind = '', title = '') {
+  const cell = lane.children[index + 1]; // child 0 is the attempt number
+  if (cell.classList.contains('filled')) { cell.style.animation = 'none'; void cell.offsetWidth; cell.style.animation = ''; } // rewrite: draw it again
+  cell.className = `cell filled${kind ? ' ' + kind : ''}${index === CELL.outcome ? ' out' : ''}`;
+  if (kind === 'pending') cell.className = 'cell out pending';
+  cell.replaceChildren(el('span', { class: 'txt' }, text));
+  cell.title = title;
+  return cell;
 }
 
-// Event type -> chip label and colour
-const EVENT_CHIPS = {
-  request_received: ['Received', ''],
-  key_inserted: ['Key inserted', 'ok'],
-  key_conflict: ['Conflict', 'warn'],
-  takeover: ['Takeover', 'warn'],
-  charge_created: ['Charge created', 'ok'],
-  response_stored: ['Response stored', 'ok'],
-  replayed: ['Replayed', 'info'],
-};
+const isEmpty = (lane, index) => !lane.children[index + 1].classList.contains('filled');
+
+function finishLane(lane, r) {
+  const dur = el('span', { class: 'dur' }, `${Math.round(r.ms)} ms`);
+  let cell;
+  if (r.network) {
+    const why = lane.dataset.crash ? 'Server died' : lane.dataset.drop ? 'Dropped' : 'No response';
+    cell = setCell(lane, CELL.outcome, why, 'cut',
+      'The connection closed before a response arrived (dropped response or server crash).');
+    cell.prepend(icon('i-cut'));
+  } else {
+    const ok = r.status >= 200 && r.status < 300;
+    const error = (r.json && r.json.error) || '';
+    if (r.replayed) { cell = setCell(lane, CELL.outcome, `${r.status} · replay`, 'rep', 'Idempotent-Replayed: true'); flashPlate('held'); }
+    else if (ok && r.json && r.json.id != null) cell = setCell(lane, CELL.outcome, `${r.status} · C${r.json.id}`, '');
+    else if (r.status === 409) cell = setCell(lane, CELL.outcome, '409 · in progress', 'warn', error);
+    else if (r.status === 422) cell = setCell(lane, CELL.outcome, '422 · body differs', 'bad', error);
+    else cell = setCell(lane, CELL.outcome, String(r.status), ok ? '' : 'bad', error || r.text || '');
+  }
+  cell.append(dur);
+}
 
 function onServerEvent(ev) {
   if (ev.type === 'key_expired') {
@@ -377,22 +420,39 @@ function onServerEvent(ev) {
   }
   const lane = ev.requestId && lanesById.get(ev.requestId);
   if (!lane) return; // another client (curl, another tab): only the tables show it
-  let label;
-  let kind;
-  if (ev.type === 'rejected') {
-    const d = ev.detail || {};
-    label = `Rejected ${d.status ?? ''}`.trim();
-    kind = d.status === 409 ? 'warn' : 'bad';
-  } else if (ev.type === 'request_received' && lane.dataset.received) {
-    // Same X-Request-Id twice: the browser re-sent the POST itself after a dropped keep-alive socket.
-    [label, kind] = ['Received again (browser resend)', 'warn'];
-  } else {
-    [label, kind] = EVENT_CHIPS[ev.type] || [ev.type, ''];
+  const d = ev.detail || {};
+  const tip = [ev.type, clockTime(ev.at), Object.keys(d).length ? JSON.stringify(d) : ''].filter(Boolean).join(' · ');
+  switch (ev.type) {
+    case 'request_received':
+      // Same X-Request-Id twice: the browser re-sent the POST itself after a dropped keep-alive socket.
+      if (lane.dataset.received) setCell(lane, CELL.received, 'Resent by browser', 'warn', tip);
+      else setCell(lane, CELL.received, 'Received', '', tip);
+      lane.dataset.received = '1';
+      break;
+    case 'key_inserted':
+      setCell(lane, CELL.key, 'Inserted', '', tip);
+      // The server now holds this request before charging: show the hold while it happens.
+      if (lane.dataset.held) setCell(lane, CELL.charge, `Holding ${lane.dataset.held} s`, 'held', tip);
+      break;
+    case 'key_conflict': setCell(lane, CELL.key, 'Conflict', 'warn', `${tip} · row ${d.status === 'completed' ? 'completed' : 'in progress'}`); break;
+    case 'takeover': setCell(lane, CELL.key, 'Took over', 'warn', tip); break;
+    case 'charge_created':
+      setCell(lane, CELL.charge, `C${d.chargeId ?? ''}${lane.dataset.held ? ` · held ${lane.dataset.held} s` : ''}`, '', tip);
+      break;
+    case 'response_stored':
+      if (d.recovered && isEmpty(lane, CELL.charge)) setCell(lane, CELL.charge, 'Found existing', 'quiet', tip);
+      setCell(lane, CELL.response, d.recovered ? 'Stored · recovered' : 'Stored', '', tip);
+      break;
+    case 'replayed':
+      if (isEmpty(lane, CELL.charge)) setCell(lane, CELL.charge, 'No new charge', 'quiet', tip);
+      setCell(lane, CELL.response, 'Replayed', 'rep', tip);
+      break;
+    case 'rejected':
+      if (isEmpty(lane, CELL.charge)) setCell(lane, CELL.charge, d.status >= 500 ? 'Failed' : 'Not charged', d.status >= 500 ? 'bad' : 'quiet', tip);
+      if (d.stored) setCell(lane, CELL.response, `Stored ${d.status}`, '', tip);
+      break;
+    default: break;
   }
-  if (ev.type === 'request_received') lane.dataset.received = '1';
-  const chip = el('span', { class: `chip${kind ? ' chip-' + kind : ''}` }, label);
-  chip.title = [ev.type, clockTime(ev.at), ev.detail ? JSON.stringify(ev.detail) : ''].filter(Boolean).join(' · ');
-  lane.querySelector('.chips').append(chip);
 }
 
 // ---------- ledger and keys ----------
@@ -413,37 +473,57 @@ async function refreshTables() {
   } catch { /* markApi already told the user */ }
 }
 
+const emptyRow = (span, text) => el('tr', { class: 'empty-row' }, el('td', { colspan: String(span) }, text));
+
+let shownCount = null; // last count drawn on the plate; null until the first render
+function flashPlate(kind) {
+  const plate = document.querySelector('.plate');
+  plate.classList.remove('flash-double', 'flash-held');
+  void plate.offsetWidth; // restart the animation if it is still running
+  plate.classList.add(`flash-${kind}`);
+}
+
 function renderCharges(charges) {
   const perKey = new Map();
   for (const c of charges) if (c.client_key != null) perKey.set(c.client_key, (perKey.get(c.client_key) || 0) + 1);
-  $('n-charges').textContent = charges.length;
+  const double = charges.length > perKey.size && perKey.size > 0;
+  const count = $('n-charges');
+  if (shownCount != null && charges.length !== shownCount) {
+    count.classList.remove('rewrite');
+    void count.offsetWidth;
+    count.classList.add('rewrite');
+    if (double && charges.length > shownCount) flashPlate('double');
+  }
+  shownCount = charges.length;
+  count.textContent = charges.length;
   $('n-keys').textContent = perKey.size;
-  $('tally').classList.toggle('double', charges.length > perKey.size && perKey.size > 0);
+  $('double-note').hidden = !double;
+  $('double-note').textContent = double ? `Double charge: ${charges.length} charges for ${perKey.size} ${perKey.size === 1 ? 'key' : 'keys'}` : '';
 
+  if (!charges.length) return $('charges').replaceChildren(emptyRow(4, 'No charges yet: zero is correct before the first Pay.'));
   $('charges').replaceChildren(...charges.map((c) => {
     const double = c.client_key != null && perKey.get(c.client_key) > 1;
     return el('tr', { class: double ? 'double' : null, title: double ? 'Double charge: another row has the same client key' : null },
-      el('td', { class: 'num' }, String(c.id)),
-      el('td', { class: 'num' }, String(c.amount), el('span', { class: 'sub' }, majorUnits(c.amount, c.currency))),
-      el('td', {}, c.customer),
+      el('td', { class: 'mono' }, `C${c.id}`, el('span', { class: 'sub' }, clockTime(c.created_at))),
+      el('td', {}, String(c.amount), el('span', { class: 'sub' }, `${majorUnits(c.amount, c.currency)} · ${c.customer}`)),
       el('td', { class: 'mono', title: c.client_key ?? '' }, short(c.client_key, 6)),
       el('td', { class: 'mono', title: c.idempotency_key ?? '' }, c.idempotency_key == null ? 'null' : short(c.idempotency_key, 6)),
-      el('td', {}, clockTime(c.created_at)),
     );
   }));
 }
 
 function renderKeys() {
   const elapsed = performance.now() - keysFetchedAt;
+  if (!keyRows.length) return $('keys').replaceChildren(emptyRow(6, 'No key rows. Protected mode writes one per new Idempotency-Key.'));
   $('keys').replaceChildren(...keyRows.map((k) => {
     const expires = k.expiresInMs == null ? null : k.expiresInMs - elapsed;
     return el('tr', {},
-      el('td', { class: 'mono', title: k.key }, k.key),
-      el('td', {}, el('span', { class: `status status-${k.status}` }, k.status)),
-      el('td', { class: 'mono', title: k.request_hash }, short(k.request_hash, 10)),
-      el('td', { class: 'num' }, k.response_code == null ? '—' : String(k.response_code)),
-      el('td', { class: 'num' }, duration(k.ageMs == null ? null : k.ageMs + elapsed)),
-      el('td', { class: expires != null && expires <= 0 ? 'num expiring' : 'num' },
+      el('td', { class: 'mono', title: k.key, 'data-label': 'key' }, k.key),
+      el('td', { 'data-label': 'status' }, el('span', { class: `status status-${k.status}` }, k.status.replace('_', ' '))),
+      el('td', { class: 'mono', title: k.request_hash, 'data-label': 'hash' }, short(k.request_hash, 10)),
+      el('td', { class: 'num', 'data-label': 'code' }, k.response_code == null ? '—' : String(k.response_code)),
+      el('td', { class: 'num', 'data-label': 'age' }, duration(k.ageMs == null ? null : k.ageMs + elapsed)),
+      el('td', { class: expires != null && expires <= 0 ? 'num expiring' : 'num', 'data-label': 'expires in' },
         expires != null && expires <= 0 ? 'expiring…' : duration(expires)),
     );
   }));
@@ -480,6 +560,7 @@ function connectEvents() {
 
 // ---------- boot ----------
 
+$('run-no').textContent = String(runNo);
 wireTopBar();
 wireClient();
 loadState();

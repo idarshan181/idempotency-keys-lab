@@ -4,12 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Idempotency keys lab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2322262b'/%3E%3Cpath d='M7 12h18M7 20h18' stroke='%23fbfcfd' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/barlow-semi-condensed-700-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <h1>Idempotency keys lab</h1>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-cut" viewBox="0 0 28 12"><path d="M1 6h9M15 6h0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="3 3"/><path d="M18 2l8 8M26 2l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <header class="sheet-head">
+    <div class="title">
+      <h1>Idempotency keys lab</h1>
+      <p class="sub">One charge, no matter how many retries</p>
+    </div>
     <div class="switches" role="group" aria-label="Server faults and mode" title="Switches unlock once the server state has loaded">
       <label class="switch"><input type="checkbox" role="switch" id="sw-drop" disabled data-fault="dropResponse"><span>Drop response</span></label>
       <label class="switch"><input type="checkbox" role="switch" id="sw-delay" disabled data-fault="delayMs"><span>Delay 2 s</span></label>
@@ -21,17 +31,20 @@
         <label><input type="radio" name="ttl" value="86400"><span>24 h</span></label>
         <span class="ttl-other" id="ttl-other" hidden></span>
       </fieldset>
-      <button type="button" id="reset" class="btn btn-ghost">Reset</button>
+      <button type="button" id="reset" class="btn btn-quiet">Reset</button>
     </div>
-    <span class="conn" id="conn" data-state="connecting" role="status">connecting</span>
+    <div class="sheet-meta">
+      <span class="run">Run <b id="run-no">1</b></span>
+      <span class="conn" id="conn" data-state="connecting" role="status">connecting</span>
+    </div>
   </header>
 
-  <main class="grid">
+  <main class="sheet">
     <section class="panel client" aria-labelledby="client-h">
       <h2 id="client-h">Client</h2>
       <form id="pay-form" novalidate>
         <div class="field">
-          <label for="amount">Amount <small>(minor units)</small></label>
+          <label for="amount">Amount <small>minor units</small></label>
           <input id="amount" type="number" inputmode="numeric" value="49900" step="1">
           <output id="amount-hint" for="amount currency" class="hint"></output>
         </div>
@@ -54,7 +67,8 @@
           <label class="check"><input type="checkbox" id="lock"> Lock key (reuse it)</label>
           <p class="hint" id="key-hint">Unlocked: each click gets a fresh key.</p>
         </div>
-        <label class="check"><input type="checkbox" id="retry"> Retry ×3 on error <small>200/400/800 ms</small></label>
+        <label class="check"><input type="checkbox" id="retry"> Retry ×3 on error</label>
+        <p class="hint">Backs off 200, 400, 800 ms on a network error, 409 or 5xx.</p>
         <div class="actions">
           <button type="submit" id="pay" class="btn btn-primary">Pay</button>
           <button type="button" id="send5" class="btn">Send 5 at once</button>
@@ -62,35 +76,42 @@
       </form>
     </section>
 
-    <section class="panel timeline" aria-labelledby="timeline-h">
+    <section class="panel steps" aria-labelledby="steps-h">
       <div class="panel-head">
-        <h2 id="timeline-h">Timeline</h2>
-        <button type="button" id="clear-timeline" class="btn btn-ghost btn-small">Clear</button>
+        <h2 id="steps-h">Worked steps</h2>
+        <button type="button" id="clear-timeline" class="btn btn-quiet btn-small">Clear</button>
+      </div>
+      <div class="cols" aria-hidden="true">
+        <span></span><span>Received</span><span>Key</span><span>Charge</span><span>Response</span><span>Outcome</span>
       </div>
       <div id="lanes" class="lanes">
-        <p class="empty" id="lanes-empty">Click Pay. Each attempt gets its own lane; server events land in it as chips.</p>
+        <p class="empty" id="lanes-empty">Press Pay. Each attempt is numbered in the margin, and every server event fills its own cell.</p>
       </div>
     </section>
 
     <section class="panel ledger" aria-labelledby="ledger-h">
       <div class="panel-head">
-        <h2 id="ledger-h">Ledger</h2>
-        <span class="badge badge-warn" id="mode-badge" hidden>Unprotected</span>
+        <h2 id="ledger-h">Ledger <small>charges table</small></h2>
+        <span class="mode-flag" id="mode-badge" hidden>Unprotected</span>
       </div>
-      <p class="tally" id="tally" aria-live="polite">Charges: <b id="n-charges">0</b> · Unique keys: <b id="n-keys">0</b></p>
+      <div class="answer" id="tally" aria-live="polite">
+        <p class="plate">Charges <span class="eq">=</span> <b id="n-charges">0</b></p>
+        <p class="answer-sub">Unique keys <b id="n-keys">0</b><span id="attempts-part" hidden> · attempts from this page <b id="n-attempts">0</b></span></p>
+        <p class="double-note" id="double-note" hidden></p>
+      </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>id</th><th>amount</th><th>customer</th><th>client key</th><th>stored key</th><th>created</th></tr></thead>
+          <thead><tr><th>#</th><th>amount</th><th>client key</th><th>stored key</th></tr></thead>
           <tbody id="charges"></tbody>
         </table>
       </div>
     </section>
 
     <section class="panel keys" aria-labelledby="keys-h">
-      <h2 id="keys-h">Keys <small>idempotency_keys</small></h2>
+      <h2 id="keys-h">Key rows <small>idempotency_keys</small></h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>key</th><th>status</th><th>hash</th><th>code</th><th>age</th><th>expires in</th></tr></thead>
+          <thead><tr><th>key</th><th>status</th><th>request hash</th><th>code</th><th>age</th><th>expires in</th></tr></thead>
           <tbody id="keys"></tbody>
         </table>
       </div>
