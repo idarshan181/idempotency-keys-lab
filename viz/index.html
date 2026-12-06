@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Idempotency keys lab</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Idempotency keys lab</h1>
+    <div class="switches" role="group" aria-label="Server faults and mode" title="Switches unlock once the server state has loaded">
+      <label class="switch"><input type="checkbox" role="switch" id="sw-drop" disabled data-fault="dropResponse"><span>Drop response</span></label>
+      <label class="switch"><input type="checkbox" role="switch" id="sw-delay" disabled data-fault="delayMs"><span>Delay 2 s</span></label>
+      <label class="switch"><input type="checkbox" role="switch" id="sw-crash" disabled data-fault="crashAfterCharge"><span>Crash after charge</span></label>
+      <label class="switch switch-mode"><input type="checkbox" role="switch" id="sw-protected" disabled><span>Protected mode</span></label>
+      <fieldset class="seg" id="ttl" disabled>
+        <legend>Key TTL</legend>
+        <label><input type="radio" name="ttl" value="60"><span>60 s</span></label>
+        <label><input type="radio" name="ttl" value="86400"><span>24 h</span></label>
+        <span class="ttl-other" id="ttl-other" hidden></span>
+      </fieldset>
+      <button type="button" id="reset" class="btn btn-ghost">Reset</button>
+    </div>
+    <span class="conn" id="conn" data-state="connecting" role="status">connecting</span>
+  </header>
+
+  <main class="grid">
+    <section class="panel client" aria-labelledby="client-h">
+      <h2 id="client-h">Client</h2>
+      <form id="pay-form" novalidate>
+        <div class="field">
+          <label for="amount">Amount <small>(minor units)</small></label>
+          <input id="amount" type="number" inputmode="numeric" value="49900" step="1">
+          <output id="amount-hint" for="amount currency" class="hint"></output>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="currency">Currency</label>
+            <input id="currency" type="text" value="inr" maxlength="8" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="customer">Customer</label>
+            <input id="customer" type="text" value="cus_demo" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <div class="field">
+          <label for="key">Idempotency-Key</label>
+          <div class="key-row">
+            <input id="key" type="text" class="mono" autocomplete="off" spellcheck="false">
+            <button type="button" id="new-key" class="btn btn-small">New key</button>
+          </div>
+          <label class="check"><input type="checkbox" id="lock"> Lock key (reuse it)</label>
+          <p class="hint" id="key-hint">Unlocked: each click gets a fresh key.</p>
+        </div>
+        <label class="check"><input type="checkbox" id="retry"> Retry ×3 on error <small>200/400/800 ms</small></label>
+        <div class="actions">
+          <button type="submit" id="pay" class="btn btn-primary">Pay</button>
+          <button type="button" id="send5" class="btn">Send 5 at once</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel timeline" aria-labelledby="timeline-h">
+      <div class="panel-head">
+        <h2 id="timeline-h">Timeline</h2>
+        <button type="button" id="clear-timeline" class="btn btn-ghost btn-small">Clear</button>
+      </div>
+      <div id="lanes" class="lanes">
+        <p class="empty" id="lanes-empty">Click Pay. Each attempt gets its own lane; server events land in it as chips.</p>
+      </div>
+    </section>
+
+    <section class="panel ledger" aria-labelledby="ledger-h">
+      <div class="panel-head">
+        <h2 id="ledger-h">Ledger</h2>
+        <span class="badge badge-warn" id="mode-badge" hidden>Unprotected</span>
+      </div>
+      <p class="tally" id="tally" aria-live="polite">Charges: <b id="n-charges">0</b> · Unique keys: <b id="n-keys">0</b></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>id</th><th>amount</th><th>customer</th><th>client key</th><th>stored key</th><th>created</th></tr></thead>
+          <tbody id="charges"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel keys" aria-labelledby="keys-h">
+      <h2 id="keys-h">Keys <small>idempotency_keys</small></h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>key</th><th>status</th><th>hash</th><th>code</th><th>age</th><th>expires in</th></tr></thead>
+          <tbody id="keys"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>
