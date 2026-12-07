@@ -77,7 +77,7 @@ export class ChargeService {
       // The unique constraint decides who owns the key. Never SELECT first:
       // two requests could both see "no row" and both charge.
       if (await this.#d.store.insertKey(key, hash, this.#d.clock.now())) {
-        this.#emit("key_inserted", req);
+        this.#emit("key_inserted", req, { delayMs: this.#faults.delayMs });
         return this.#own(req, key);
       }
       const row = await this.#d.store.getKey(key);

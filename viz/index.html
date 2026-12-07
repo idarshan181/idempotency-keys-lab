@@ -79,7 +79,7 @@
     <section class="panel steps" aria-labelledby="steps-h">
       <div class="panel-head">
         <h2 id="steps-h">Worked steps</h2>
-        <button type="button" id="clear-timeline" class="btn btn-quiet btn-small">Clear</button>
+        <button type="button" id="clear-steps" class="btn btn-quiet btn-small">Clear steps</button>
       </div>
       <div class="cols" aria-hidden="true">
         <span></span><span>Received</span><span>Key</span><span>Charge</span><span>Response</span><span>Outcome</span>
@@ -92,9 +92,9 @@
     <section class="panel ledger" aria-labelledby="ledger-h">
       <div class="panel-head">
         <h2 id="ledger-h">Ledger <small>charges table</small></h2>
-        <span class="mode-flag" id="mode-badge" hidden>Unprotected</span>
+        <span class="mode-flag" id="mode-flag" hidden>Unprotected</span>
       </div>
-      <div class="answer" id="tally" aria-live="polite">
+      <div class="answer" id="answer" aria-live="polite">
         <p class="plate">Charges <span class="eq">=</span> <b id="n-charges">0</b></p>
         <p class="answer-sub">Unique keys <b id="n-keys">0</b><span id="attempts-part" hidden> · attempts from this page <b id="n-attempts">0</b></span></p>
         <p class="double-note" id="double-note" hidden></p>

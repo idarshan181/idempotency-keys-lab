@@ -31,7 +31,7 @@ The page is driven by a real server and a real Postgres database, not an animati
 
 - Every existing control stays: amount, currency, customer, key with New key and Lock, Pay, Retry ×3, Send 5 at once, Drop response, Delay 2 s, Crash after charge, Protected mode, Key TTL (60 s / 24 h), Reset, Clear timeline. The API contract in `PLAN.md` does not change, and walkthrough steps 1–6 must keep working.
 - Plain HTML, CSS and JavaScript in `viz/`. No build step, no framework, no CDN, no external fonts or assets fetched at runtime.
-- Terms used on screen: charge, ledger, Idempotency-Key, key row, replay (`Idempotent-Replayed`), in progress (409), reused with a different body (422), takeover, expired.
+- Terms used on screen: charge, ledger, Idempotency-Key, key row, replay (`Idempotent-Replayed`), in progress (409), body differs (422: the key was reused with a different body), takeover, expired.
 
 ## Evidence on Hand
 

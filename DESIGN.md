@@ -137,7 +137,7 @@ The system is dense and square. Panels are hairline-bordered sheets laid over th
 - Graphite ink, square corners, hairline and 1.5px rules.
 - Two pencils with fixed meanings: red for failure, blue for replay.
 - Fixed columns of fixed-height cells; nothing reflows as events arrive.
-- One reversed graphite plate per screen: the answer.
+- One reversed graphite plate per screen: the answer. The only other graphite fills are controls in their on state (Pay, a checked switch or segment) and toasts.
 
 ## Colors
 
@@ -180,10 +180,10 @@ A graphite-on-white drafting palette with exactly two coloured pencils, each bou
 - **Body** (400, 15px/1.45): form text, notes, the answer sub-line. Buttons and switches use 500 to 600 at 15px.
 - **Cell** (500, 13px, 1): text inside step cells; outcome cells step up to 600, 14px.
 - **Label** (600, 12px, 0.08em, uppercase): field labels, column heads, table headers, the small suffix after a panel title. Tags and status chips use 600, 11 to 12px.
-- **Data** (JetBrains Mono, 400, 13px): idempotency keys, hashes, charge ids, attempt numbers (600, 15px), durations (11px).
+- **Data** (JetBrains Mono, 400, 13px in fields; .86em, about 12px, inside table text): idempotency keys, hashes, charge ids and their timestamps, attempt numbers (600, 15px), the run number (600, 15px), durations (11px).
 
 ### Named Rules
-**The Mono Is Data Rule.** Mono sets keys, hashes, ids, attempt numbers and durations. It never sets a label, a heading or prose.
+**The Mono Is Data Rule.** Mono sets keys, hashes, ids, timestamps, attempt and run numbers, and durations. It never sets a label, a heading or prose.
 
 ## Layout
 
@@ -191,7 +191,7 @@ A sheet header strip sits sticky across the top (14px 32px padding, 2px graphite
 
 Worked steps use a fixed lane grid: a 52px margin for attempt numbers, four step cells (min 84px) and one wider outcome cell (min 176px, 1.5fr), 6px column gap. Columns never move as events arrive; empty cells hold their place as dashed outlines.
 
-Spacing runs on 4, 8, 12, 16, 20 and 32px, echoing the 20px grid.
+Layout spacing (panel padding, gaps between panels and groups) runs on 4, 8, 12, 16, 20 and 32px, echoing the 20px grid. Inside a component, optical values set by type metrics are allowed (3, 6, 7, 9, 10, 14, 18, 22, 26px: label gaps, switch gaps, the space under the plate's double rule).
 
 Responsive: at 1240px the ledger drops below client and steps. At 1000px the switches wrap to a second header row. At 760px everything stacks to one column, the header stops sticking, the h1 drops to 22px on one line and the run number sits beside the live status without its divider, each attempt folds into two columns of cells with the outcome full width, key rows become label/value cards, and the answer rides in a fixed bar at the foot of the screen (2px graphite top rule) with the sub-line beside the plate and any double-charge note on its own line beneath.
 
@@ -207,7 +207,7 @@ Flat. Depth comes from paper: panels are near-opaque white sheets over the grid 
 
 ## Shapes
 
-Every corner is square (0px): panels, buttons, inputs, switches, segments, cells, tags, toasts. Rules carry the form language: 1px hairlines for panels and table rows, 1.5px graphite for controls and section heads, 2px for the header strip, dashed for empty or pending cells and lane-group dividers. A 135deg graphite hatch (`repeating-linear-gradient(135deg, #22262b1f 0 1px, transparent 1px 5px)`) shades anything unresolved or unsafe: conflict cells, held cells, in-progress key rows, the unprotected switch track and badge.
+Every corner is square (0px): panels, buttons, inputs, switches, segments, cells, tags, toasts. Rules carry the form language: 1px hairlines for panels and table rows, 1.5px graphite for controls and section heads, 2px for the header strip, dashed for empty or pending cells and lane-group dividers. A 135deg graphite hatch (`repeating-linear-gradient(135deg, #22262b1f 0 1px, transparent 1px 5px)`) shades anything unresolved or unsafe: conflict cells, held cells, 409 outcomes, a browser resend, in-progress key rows, the unprotected switch track and badge. A takeover is not hatched: it is the step that resolves a stale lock.
 
 **The Hatch Means Unresolved Rule.** Hatching marks a state that is not settled or not safe. Never use it as texture.
 
@@ -235,7 +235,7 @@ Drafting controls: square, ruled, no fills except the one action.
 The fixed cell every server event writes into, 30px tall, 8px padding.
 - **Empty:** dashed 15% graphite outline, holds its column.
 - **Filled:** solid graphite border, white fill.
-- **Warn / Held:** hatched fill (conflict, request held in progress).
+- **Warn / Held:** hatched fill (conflict, 409, browser resend). A held cell (request held by the delay) also takes a dashed graphite border: waiting, not done.
 - **Replay:** blue pencil border and text on blue tint, 600.
 - **Bad:** red pencil border and text on red tint, 600.
 - **Cut:** 1.5px dashed red border with a cut-line icon, for a dropped response or crash.
@@ -247,7 +247,7 @@ The fixed cell every server event writes into, 30px tall, 8px padding.
 Attempt numbers (A1, A2...) in mono 600 15px, right-aligned in the 52px margin, request index beneath in mono 10px, beside the red margin rule. Lane groups open with a head line (Pay, key, amount, time, fault tags) and close on a dashed rule.
 
 ### Answer plate (signature)
-The only reversed element on the sheet: graphite plate, stock lettering, "CHARGES = N" in condensed 700, the number at display size. A 1.5px graphite outline at 4px offset boxes it, and a double rule sits beneath. Below it, the unique-keys line and, on a double charge, a red-pencil note sized to its text (`width: fit-content`). The favicon is the plate in miniature: an inline SVG graphite square carrying a stock `=` sign, so the tab needs no fetched asset.
+The only reversed plate on the sheet: graphite plate, stock lettering, "CHARGES = N" in condensed 700, the number at display size. A 1.5px graphite outline at 4px offset boxes it, and a double rule sits beneath. Below it, the unique-keys line and, on a double charge, a red-pencil note sized to its text (`width: fit-content`). The favicon is the plate in miniature: an inline SVG graphite square carrying a stock `=` sign, so the tab needs no fetched asset.
 
 ### Tables
 Sticky white header with a 1.5px graphite top rule and label lettering; rows divided by soft rules; ids in mono. A double-charge row turns red pencil on red tint. An expiring key row sets in ink-2 italic, not colour. An empty table shows one written row in graphite-3 (`.empty-row`), never a blank body. Status chips are square 1px graphite tags; in-progress is hatched.
@@ -280,7 +280,7 @@ Motion is pencil on paper: things are written in, never slid or bounced. The sha
 - **Do** keep step columns fixed; fill cells in place rather than adding or reflowing them.
 - **Do** keep the answer plate the single reversed graphite element on a screen.
 - **Do** keep every corner square and build hierarchy from rule weight.
-- **Do** set keys, hashes, ids and attempt numbers in mono, and nothing else.
+- **Do** set keys, hashes, ids, timestamps, attempt and run numbers in mono, and nothing else.
 
 ### Don't:
 - **Don't** use rounded cards, pill chips or soft card shadows.

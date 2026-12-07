@@ -136,7 +136,7 @@ function renderState(state) {
 
 function renderMode(isProtected) {
   $('sw-protected').checked = isProtected;
-  $('mode-badge').hidden = isProtected;
+  $('mode-flag').hidden = isProtected;
 }
 
 function renderTtl(seconds) {
@@ -203,12 +203,10 @@ function wireTopBar() {
     btn.disabled = true;
     try {
       await api('/api/reset', { method: 'POST' });
-      attemptNo = 0;
+      setAttempts(0);
       runNo += 1;
       localStorage.setItem('lab-run', String(runNo));
       $('run-no').textContent = String(runNo);
-      $('n-attempts').textContent = '0';
-      $('attempts-part').hidden = true;
       clearTimeline();
       toast('Reset: charges and keys truncated, faults cleared.');
     } catch (err) {
@@ -258,6 +256,7 @@ function wireClient() {
   $('amount').addEventListener('input', renderAmountHint);
   $('currency').addEventListener('input', renderAmountHint);
   $('new-key').addEventListener('click', newKey);
+  $('clear-steps').addEventListener('click', clearTimeline);
   $('lock').addEventListener('change', renderLockHint);
   // Typing a key by hand means you want to use it: lock it so the next click does not replace it.
   $('key').addEventListener('input', () => {
@@ -294,11 +293,15 @@ async function runWithRetry(group, key, body, retry, reqNo) {
   }
 }
 
+function setAttempts(n) {
+  attemptNo = n;
+  $('n-attempts').textContent = String(n);
+  $('attempts-part').hidden = n === 0;
+}
+
 async function attemptOnce(group, key, body, meta) {
   const requestId = crypto.randomUUID();
-  attemptNo += 1;
-  $('n-attempts').textContent = String(attemptNo);
-  $('attempts-part').hidden = false;
+  setAttempts(attemptNo + 1);
   const lane = addLane(group, requestId, { ...meta, no: attemptNo });
   const headers = { 'content-type': 'application/json', 'x-request-id': requestId };
   if (key) headers['idempotency-key'] = key;
@@ -325,7 +328,7 @@ const CELL = { received: 0, key: 1, charge: 2, response: 3, outcome: 4 };
 
 function clearTimeline() {
   lanesById.clear();
-  $('lanes').replaceChildren(el('p', { class: 'empty' }, 'Timeline cleared. Press Pay to start a new worked problem.'));
+  $('lanes').replaceChildren(el('p', { class: 'empty' }, 'Steps cleared. Press Pay to start a new worked problem.'));
 }
 
 function addGroup(label, key, body, retry) {
@@ -337,7 +340,7 @@ function addGroup(label, key, body, retry) {
     el('span', {}, `${majorUnits(body.amount, body.currency)} · ${body.customer}`),
     retry ? el('span', {}, 'retry ×3') : null,
     el('span', {}, new Date().toLocaleTimeString([], { hour12: false })),
-    ...activeFaults().map((f) => el('span', { class: 'fault-tag' }, f)),
+    ...faultTags(switchState()).map((f) => el('span', { class: 'fault-tag' }, f)),
   );
   const group = el('div', { class: 'group' }, head);
   // Worked steps read top to bottom, A1 first. Follow the newest unless the reader scrolled up.
@@ -353,15 +356,16 @@ function addGroup(label, key, body, retry) {
   return group;
 }
 
-// The faults switched on when the click happened, written into the record.
-function activeFaults() {
-  return [
-    $('sw-drop').checked && 'drop response',
-    $('sw-delay').checked && 'delay 2 s',
-    $('sw-crash').checked && 'crash after charge',
-    !$('sw-protected').checked && 'unprotected',
-  ].filter(Boolean);
+// The switches mirror the server's last-known faults and mode (GET /api/state and each POST reply).
+function switchState() {
+  return { drop: $('sw-drop').checked, delay: $('sw-delay').checked, crash: $('sw-crash').checked, unprotected: !$('sw-protected').checked };
 }
+
+// The faults on when the click happened, written into the record.
+const faultTags = (s) => [s.drop && 'drop response', s.delay && 'delay 2 s', s.crash && 'crash after charge', s.unprotected && 'unprotected'].filter(Boolean);
+
+// Per lane: the switch state when the attempt was sent, and how long the server said it would hold it.
+const laneInfo = new WeakMap();
 
 function addLane(group, requestId, { reqNo, attempt, waited, no }) {
   const note = waited ? `+${waited}ms` : reqNo ? `req ${reqNo}` : '';
@@ -370,22 +374,27 @@ function addLane(group, requestId, { reqNo, attempt, waited, no }) {
   const cells = Array.from({ length: 5 }, () => el('span', { class: 'cell' }));
   const lane = el('div', { class: 'lane', 'data-rid': requestId, title },
     el('span', { class: 'lane-no' }, `A${no}`, note ? el('small', {}, note) : null), ...cells);
-  // Unprotected mode never looks at the key: say so in its cell, so the double charge has a visible cause.
-  if (!$('sw-protected').checked) setCell(lane, CELL.key, 'Ignored', 'quiet');
-  if ($('sw-delay').checked) lane.dataset.held = '2';
-  if ($('sw-drop').checked) lane.dataset.drop = '1';
-  if ($('sw-crash').checked) lane.dataset.crash = '1';
+  laneInfo.set(lane, { faults: switchState(), heldS: 0 });
   setCell(lane, CELL.outcome, 'sent', 'pending');
   group.append(lane);
   lanesById.set(requestId, lane);
   return lane;
 }
 
+// Replay a CSS animation: drop the class, force a reflow, add it back.
+function replay(node, cls) {
+  node.classList.remove(cls);
+  void node.offsetWidth;
+  node.classList.add(cls);
+}
+
 function setCell(lane, index, text, kind = '', title = '') {
   const cell = lane.children[index + 1]; // child 0 is the attempt number
-  if (cell.classList.contains('filled')) { cell.style.animation = 'none'; void cell.offsetWidth; cell.style.animation = ''; } // rewrite: draw it again
-  cell.className = `cell filled${kind ? ' ' + kind : ''}${index === CELL.outcome ? ' out' : ''}`;
   if (kind === 'pending') cell.className = 'cell out pending';
+  else {
+    cell.className = `cell${kind ? ' ' + kind : ''}${index === CELL.outcome ? ' out' : ''}`;
+    replay(cell, 'filled'); // written left to right, again when a step is overwritten
+  }
   cell.replaceChildren(el('span', { class: 'txt' }, text));
   cell.title = title;
   return cell;
@@ -397,14 +406,16 @@ function finishLane(lane, r) {
   const dur = el('span', { class: 'dur' }, `${Math.round(r.ms)} ms`);
   let cell;
   if (r.network) {
-    const why = lane.dataset.crash ? 'Server died' : lane.dataset.drop ? 'Dropped' : 'No response';
+    // The client only sees a closed socket; the cause comes from the faults that were on when it was sent.
+    const f = laneInfo.get(lane).faults;
+    const why = f.crash ? 'Server died' : f.drop ? 'Dropped' : 'No response';
     cell = setCell(lane, CELL.outcome, why, 'cut',
       'The connection closed before a response arrived (dropped response or server crash).');
     cell.prepend(icon('i-cut'));
   } else {
     const ok = r.status >= 200 && r.status < 300;
     const error = (r.json && r.json.error) || '';
-    if (r.replayed) { cell = setCell(lane, CELL.outcome, `${r.status} · replay`, 'rep', 'Idempotent-Replayed: true'); flashPlate('held'); }
+    if (r.replayed) { cell = setCell(lane, CELL.outcome, `${r.status} · replay`, 'rep', 'Idempotent-Replayed: true'); flashPlate('replay'); }
     else if (ok && r.json && r.json.id != null) cell = setCell(lane, CELL.outcome, `${r.status} · C${r.json.id}`, '');
     else if (r.status === 409) cell = setCell(lane, CELL.outcome, '409 · in progress', 'warn', error);
     else if (r.status === 422) cell = setCell(lane, CELL.outcome, '422 · body differs', 'bad', error);
@@ -428,17 +439,24 @@ function onServerEvent(ev) {
       if (lane.dataset.received) setCell(lane, CELL.received, 'Resent by browser', 'warn', tip);
       else setCell(lane, CELL.received, 'Received', '', tip);
       lane.dataset.received = '1';
+      // Unprotected mode never looks at the key: say so, so the double charge has a visible cause.
+      if (d.protected === false) setCell(lane, CELL.key, 'Ignored', 'quiet', tip);
       break;
     case 'key_inserted':
       setCell(lane, CELL.key, 'Inserted', '', tip);
       // The server now holds this request before charging: show the hold while it happens.
-      if (lane.dataset.held) setCell(lane, CELL.charge, `Holding ${lane.dataset.held} s`, 'held', tip);
+      if (d.delayMs > 0) {
+        laneInfo.get(lane).heldS = d.delayMs / 1000;
+        setCell(lane, CELL.charge, `Holding ${d.delayMs / 1000} s`, 'held', tip);
+      }
       break;
     case 'key_conflict': setCell(lane, CELL.key, 'Conflict', 'warn', `${tip} · row ${d.status === 'completed' ? 'completed' : 'in progress'}`); break;
-    case 'takeover': setCell(lane, CELL.key, 'Took over', 'warn', tip); break;
-    case 'charge_created':
-      setCell(lane, CELL.charge, `C${d.chargeId ?? ''}${lane.dataset.held ? ` · held ${lane.dataset.held} s` : ''}`, '', tip);
+    case 'takeover': setCell(lane, CELL.key, 'Took over', '', tip); break;
+    case 'charge_created': {
+      const { heldS } = laneInfo.get(lane);
+      setCell(lane, CELL.charge, `C${d.chargeId ?? ''}${heldS ? ` · held ${heldS} s` : ''}`, '', tip);
       break;
+    }
     case 'response_stored':
       if (d.recovered && isEmpty(lane, CELL.charge)) setCell(lane, CELL.charge, 'Found existing', 'quiet', tip);
       setCell(lane, CELL.response, d.recovered ? 'Stored · recovered' : 'Stored', '', tip);
@@ -478,27 +496,26 @@ const emptyRow = (span, text) => el('tr', { class: 'empty-row' }, el('td', { col
 let shownCount = null; // last count drawn on the plate; null until the first render
 function flashPlate(kind) {
   const plate = document.querySelector('.plate');
-  plate.classList.remove('flash-double', 'flash-held');
-  void plate.offsetWidth; // restart the animation if it is still running
-  plate.classList.add(`flash-${kind}`);
+  plate.classList.remove('flash-double', 'flash-replay');
+  replay(plate, `flash-${kind}`);
 }
 
 function renderCharges(charges) {
   const perKey = new Map();
   for (const c of charges) if (c.client_key != null) perKey.set(c.client_key, (perKey.get(c.client_key) || 0) + 1);
-  const double = charges.length > perKey.size && perKey.size > 0;
+  // Only charges sent with a key can be double charges; keyless ones have nothing to repeat.
+  const keyed = charges.filter((c) => c.client_key != null).length;
+  const double = keyed > perKey.size;
   const count = $('n-charges');
   if (shownCount != null && charges.length !== shownCount) {
-    count.classList.remove('rewrite');
-    void count.offsetWidth;
-    count.classList.add('rewrite');
+    replay(count, 'rewrite');
     if (double && charges.length > shownCount) flashPlate('double');
   }
   shownCount = charges.length;
   count.textContent = charges.length;
   $('n-keys').textContent = perKey.size;
   $('double-note').hidden = !double;
-  $('double-note').textContent = double ? `Double charge: ${charges.length} charges for ${perKey.size} ${perKey.size === 1 ? 'key' : 'keys'}` : '';
+  $('double-note').textContent = double ? `Double charge: ${keyed} charges for ${perKey.size} ${perKey.size === 1 ? 'key' : 'keys'}` : '';
 
   if (!charges.length) return $('charges').replaceChildren(emptyRow(4, 'No charges yet: zero is correct before the first Pay.'));
   $('charges').replaceChildren(...charges.map((c) => {

@@ -7,7 +7,8 @@ down:
 	docker compose down -v
 
 test:
-	! grep -n '5432:' compose.yaml  # host port 5432 stays free
+	@# Host port 5432 stays free. Checks the resolved config, so a PG_PORT in .env counts too.
+	@ports=$$(docker compose config) && ! echo "$$ports" | grep -q 'published: "5432"' || { echo 'host port 5432 is mapped in compose' >&2; exit 1; }
 	cd server && npm test
 
 # Integration tests start their own Postgres 18 with testcontainers.

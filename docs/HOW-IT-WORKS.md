@@ -87,7 +87,7 @@ After that came a code review (two real bugs, section 10) and a redesign of the 
 Press **Pay** in protected mode. This is what happens:
 
 1. The page sends `POST /api/charges` with the header `Idempotency-Key: <uuid>`, the body `{"amount":49900,"currency":"inr","customer":"cus_demo"}`, and its own `X-Request-Id`, so the timeline can follow this one attempt.
-2. The server computes the *request hash*: `sha256(method + " " + path + "\n" + canonicalJson(body))`.
+2. The server announces it (event `request_received`, sent for every request in any mode) and computes the *request hash*: `sha256(method + " " + path + "\n" + canonicalJson(body))`.
 3. It tries the insert above. The row comes back, so this request owns the key. Event `key_inserted`.
 4. It validates the body.
 5. In one transaction it inserts the charge and sets the key row to `completed`, `response_code = 201`, `response_body = '<the exact JSON string>'`. Events `charge_created` and `response_stored`.
@@ -122,7 +122,7 @@ Three details make this table safe:
 
 **The replay is byte-identical.** `response_body` is a `TEXT` column, not `JSONB`. JSONB reorders object keys and drops whitespace, so a replay rebuilt from it could differ from the first response. The server turns the response into a string once, stores that string, and sends the same string every time.
 
-**Bad requests are stored too.** If validation fails (say `amount: 0`), the 400 is stored as the key's final answer, so every retry gets the same 400. A server error (500) is the exception: nothing was charged, so the key row is deleted and the next retry starts clean.
+**Bad requests are stored too.** If validation fails (say `amount: 0`), the 400 is stored as the key's final answer, so every retry gets the same 400. A server error (500) is the exception. The server first checks whether a charge with this key exists anyway (section 10 explains why). If it does, that charge becomes the answer. If not, nothing was charged, so the key row is deleted and the next retry starts clean.
 
 ---
 
@@ -180,7 +180,7 @@ After the crash:
 
 - The charge exists, with `idempotency_key = <your key>`.
 - The key row is stuck at `in_progress`, with `locked_at` set at the moment it started.
-- Docker restarts the container in about a second (`restart: unless-stopped`). Faults and mode live in memory, so they reset: protected mode, no faults. That makes the crash fault one-shot.
+- Docker restarts the container in about a second (`restart: unless-stopped`). Faults, mode and TTL live in memory, so they reset: protected mode, no faults, and the key TTL back to 24 h (`KEY_TTL_SECONDS`). That makes the crash fault one-shot. If you run section 9 after a crash, set TTL 60 s again.
 
 **Retry at once:** `409 · in progress`. The lock is younger than 30 s, so the server assumes the owner may still be working.
 
@@ -215,7 +215,7 @@ Keys do not live forever. A background job runs every 10 s and deletes key rows 
 
 > **Result:** after expiry the key row is gone, and the same key makes a **new** charge (C2). Charges = 2.
 
-That is correct behaviour, not a bug. The promise is "the same key within its lifetime gives the same answer". After the TTL, the server has forgotten the key, and an old key counts as new.
+The ledger marks it red as a double charge, and from the customer's side it is one. The server still kept its promise: "the same key within its lifetime gives the same answer". After the TTL, the server has forgotten the key, and an old key counts as new. That is the price of forgetting keys, and the reason the real TTL is a day, not a minute.
 
 Expiry also *unlinks* the old charge: in the same transaction that deletes the key row, it sets `charges.idempotency_key = NULL` on that key's charges. Without that, the new charge would hit the UNIQUE constraint on the old one (section 10). The old charge keeps `client_key`, so the ledger still shows both.
 
@@ -269,12 +269,13 @@ The page is a worked problem on squared paper.
 
 - **Margin:** each attempt gets a number (A1, A2, …) in order. Above each group is the request (key, amount, time) and a stamp for every active fault (DROP RESPONSE, DELAY 2 S, CRASH AFTER CHARGE, UNPROTECTED).
 - **Columns:** Received → Key → Charge → Response → Outcome. Each server event fills its own cell, written left to right.
+- **Where labels come from:** every cell is filled by a server event. The one exception is a closed socket: the client cannot see why it closed, so Dropped or Server died comes from the faults that were switched on when the attempt was sent.
 - **Cell meanings:**
   - solid outline: done
-  - hatched: unresolved (Conflict, Holding 2 s, `409 · in progress`)
+  - hatched: unresolved or unsafe (Conflict, Holding 2 s, `409 · in progress`, Resent by browser)
   - grey: skipped (`Ignored` in unprotected mode, `Not charged`)
   - **blue**: a replay
-  - **red**: a double charge, a dropped response, or a dead server
+  - **red**: a double charge, a dropped response, a dead server, `422 · body differs`, or a failed (5xx) step
 - **Answer plate:** "Charges = n". It flashes red when a new charge makes a double charge, and blue when a replay keeps the count the same.
 - **Key rows:** the live `idempotency_keys` table, with status, short hash, code, age and time left.
 - **Run N:** goes up on every Reset, so screenshots from different runs don't get mixed up.
@@ -313,7 +314,7 @@ The Makefile is the source of truth. The ones you need:
 
 | Command | What |
 |---|---|
-| `make up` | Build and start Postgres and the app, open :8013 |
+| `make up` | Build and start Postgres and the app, then open http://localhost:8013 |
 | `make test` | 38 unit and API tests on the in-memory store |
 | `make test-int` | 9 integration tests on a throwaway Postgres 18 |
 | `make logs` | Follow the app logs (the crash shows here) |
