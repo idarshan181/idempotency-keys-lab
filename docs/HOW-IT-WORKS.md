@@ -379,13 +379,90 @@ Each transaction is its own intent, so it gets its own key. 100 payments a day m
 
 ---
 
-## 12. Where you'd use this for real
+## 12. When you need this, and when you don't
 
-- **Payment APIs.** Stripe takes an `Idempotency-Key` header on POST requests, replays the first result, and rejects a reused key with different parameters. Any API that moves money or sends something irreversible (emails, SMS, orders) wants the same.
-- **Calls to outside services.** When our server calls a payment processor, the processor needs a key too. Pass ours (or one derived from it) downstream, so the outside charge is also safe to retry.
-- **Message consumers.** Queues like SQS and Kafka deliver *at least once*, so a consumer can see the same message twice. Same pattern: the message ID is the key, and a dedupe table with a unique constraint decides who processes it.
-- **Webhooks.** Senders retry until they get a 2xx. Store the event ID and ignore repeats.
-- **HTTP methods.** `GET`, `PUT` and `DELETE` are idempotent by definition: doing them twice leaves the same state. `POST` is not, which is why it needs the key.
+### The test
+
+You need an idempotency key when **all three** are true:
+
+1. **The write has a side effect that doubles.** Doing it twice is worse than doing it once: money moves, a row is created, an email goes out, stock goes down.
+2. **The request can be sent again.** Someone or something may repeat it.
+3. **The sender cannot tell whether the first one worked.** The failure is ambiguous.
+
+If any one of the three is false, you do not need a key.
+
+### The ambiguous failure
+
+```
+client ──request──▶ server ──does work──▶ commit ──response──▶ client
+        ① lost            ② crash mid-way          ③ response lost
+```
+
+- **①** Nothing happened. A retry is safe.
+- **②** Part of it happened. A retry may double it.
+- **③** All of it happened. A retry **will** double it.
+
+The client sees the same thing every time: a timeout or a closed connection. It cannot tell the three apart, so the server must make a repeat harmless. This lab's switches are these failures: Drop response is ③ (section 5), and Crash after charge is ② (section 8).
+
+### Where repeats come from
+
+Most repeats are not a person pressing twice.
+
+| Source | Example |
+|---|---|
+| A person | double-click, reload, back then resubmit, re-tapping on mobile while the spinner hangs, two tabs |
+| Your client code | retry wrappers, a mobile app retrying when the network returns, an offline queue replaying actions |
+| The network path | a browser resending a POST on a dead keep-alive socket (section 10). Proxies, load balancers and service meshes such as Envoy or Istio can be set to retry on connection errors. |
+| SDKs | payment and cloud SDKs retry on their own |
+| Queues | SQS and Kafka deliver *at least once*. A worker that is slow, or crashes before it acknowledges a message, gets that message again. |
+| Jobs and workflows | a cron job run twice, a batch job restarting after a crash, a workflow engine retrying a failed step |
+| Webhooks | the sender retries until it gets a 2xx. If your reply was slow, the same event arrives twice. |
+
+> Lesson: even if *your* code never retries, something in the path will.
+
+### When you do not need a key
+
+- **Reads.** `GET` changes nothing.
+- **Writes that set an absolute value.** `PUT` a full value, `DELETE` by id, or "set status = shipped" leaves the same state when done twice. "Add 1" or "charge ₹499" does not, which is why `POST` needs the key.
+- **The operation already has a natural identity.** Then use a unique constraint on that:
+  - "create user" has a unique `email`
+  - "pay order 123" is guarded by the order's status (section 11)
+  - "process webhook" has the sender's `event.id`
+
+  An idempotency key is a made-up identity for an operation that has none of its own. "Create a charge" has no natural unique field, so it needs one.
+- **Duplicates are harmless or cleaned up later.** An analytics event counted twice, for example.
+
+### Real scenarios
+
+Payment APIs are the classic case. Stripe takes an `Idempotency-Key` header on POST requests, replays the first result, and rejects a reused key with different parameters. The same need shows up wherever something doubles:
+
+| Scenario | What repeats | Harm without protection | Identity to use |
+|---|---|---|---|
+| Checkout Pay button | double-click, reload, mobile retry | double charge | the order's `pay_key` |
+| Money transfer in a banking app | the app retries on timeout | money sent twice | a transfer request id, made when the transfer screen opens |
+| Create an order from a cart | double submit | two orders | the checkout session id or cart id |
+| Send an OTP, SMS or email | a job retry | two messages, double cost | `message_id` |
+| Webhook receiver | the sender retries | order fulfilled twice | the sender's `event.id` |
+| Queue worker that decrements stock | redelivery | stock goes down twice | the message id, in a dedupe table with a unique constraint |
+| Nightly vendor payouts | the job runs again | a vendor paid twice | `payout:<job_id>:<vendor_id>` |
+| Seat or ticket booking | retry | two seats held | a hold request id, plus a unique constraint on the seat |
+| Coupon redemption | retry | coupon used twice | a redemption id |
+| Mobile offline actions | replay on reconnect | duplicate posts | an id the client makes per action |
+
+### Every hop needs its own protection
+
+One payment crosses several network boundaries, and each one can repeat:
+
+```
+browser ─▶ shop API ─▶ payment provider ─▶ webhook ─▶ shop ─▶ queue ─▶ fulfilment worker
+   order status      pay_key             event.id          message id
+```
+
+Protecting one hop does not protect the next. Thread one intent id (the order id) through the whole path, and dedupe at every receiver.
+
+### In design interviews
+
+Point at every write arrow on your diagram and ask: **"What happens if this is sent twice?"** If something doubles, that arrow needs a key, a natural unique constraint, or a write that sets an absolute value.
 
 ### Limits of this lab (good interview talking points)
 
