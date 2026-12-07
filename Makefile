@@ -7,6 +7,7 @@ down:
 	docker compose down -v
 
 test:
+	! grep -n '5432:' compose.yaml  # host port 5432 stays free
 	cd server && npm test
 
 # Integration tests start their own Postgres 18 with testcontainers.
