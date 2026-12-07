@@ -78,7 +78,7 @@ The obvious version is wrong: `SELECT` the key, and if it is missing, `INSERT` i
 | T4 | Integration tests on Postgres 18 (testcontainers) |
 | T5 | Visualiser, built in parallel against the API contract in PLAN.md |
 
-After that came a code review (two real bugs, section 10) and a redesign of the visualiser (section 12).
+After that came a code review (two real bugs, section 10) and a redesign of the visualiser (section 13).
 
 ---
 
@@ -243,7 +243,143 @@ These are the parts no tutorial warned about. Each one changed the code.
 
 ---
 
-## 11. Where you'd use this for real
+## 11. Where the key comes from
+
+### In this lab
+
+The browser makes the key, not the server. `newKey()` in `viz/app.js`:
+
+```js
+$('key').value = crypto.randomUUID();
+```
+
+That is a random *UUID* (122 random bits). The server never creates keys. It only stores the first request for each key and the answer it gave.
+
+**Random once, then remembered.** A click picks the key once and keeps it in a variable. The retry loop hands that same variable to every attempt:
+
+```js
+const key = keyForClick();                          // once per click
+// ...runWithRetry(group, key, ...)                 // the same variable, every time round
+headers['idempotency-key'] = key;                   // copied into each request
+```
+
+So 1 click with 3 retries is 4 HTTP requests carrying the **same** key. Compare `X-Request-Id`: its `randomUUID()` call sits inside each attempt, so it changes every time.
+
+| Value | Where `randomUUID()` runs | Result |
+|---|---|---|
+| Idempotency-Key | once per click, before the retry loop | same on every retry |
+| X-Request-Id | inside each attempt | new on every retry |
+
+**Where it is remembered.** Plain memory in the browser tab, in two places:
+
+1. **A local variable.** The click handler is an `async` function. It pauses at each `await` (each fetch, each backoff sleep), and JavaScript keeps its variables alive until it finishes. When it ends, the variable is gone.
+2. **The key text field.** It keeps its value between clicks. Lock on reads it back. Lock off overwrites it with a new UUID on every click.
+
+**Double-click on Pay.**
+
+- Lock off: two clicks, two keys, two charges. The server sees two different keys and treats them as two payments. Protected mode cannot help.
+- Lock on: one key. The second click gets `409 · in progress` or a replay. One charge.
+
+**The reload gap.** A reload wipes the tab's memory, the variable and the field both. So: Pay, the charge succeeds, the response is lost, the user reloads and presses Pay again. The page sends a **new** key and the customer is charged twice. This lab protects automatic retries, not a human reload. Real apps have to close this gap.
+
+### The rule
+
+A key names the **intent** ("pay for order 123"), not the **attempt** (one HTTP request). Create it when the intent is born, store it next to the intent, and reuse it for every attempt until the intent reaches a final state.
+
+Never derive the key from the body, for example `hash(amount + customer)`. A customer who honestly buys the same ₹499 thing twice would get one charge and one replay, and you would lose a real sale.
+
+### In a real frontend
+
+Make the key when the checkout screen opens, not when the button is pressed. Then a double-click is safe.
+
+React or Next.js (client component):
+
+```tsx
+function PayButton({ body }) {
+  const [key] = useState(() => crypto.randomUUID()); // once, when the screen mounts
+  const [pending, setPending] = useState(false);
+
+  async function pay() {
+    setPending(true);
+    try {
+      await fetch('/api/charges', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify(body),
+      });
+    } finally {
+      setPending(false);
+    }
+  }
+  return <button onClick={pay} disabled={pending}>Pay</button>;
+}
+```
+
+| Framework | Where the key lives |
+|---|---|
+| Vue (`<script setup>`) | `const key = crypto.randomUUID()`: setup runs once per component |
+| Angular | a class field: `private readonly key = crypto.randomUUID();` |
+| Svelte | a top-level `const key = crypto.randomUUID()` in the component |
+| TanStack Query, SWR | no idempotency built in: make the key as above, pass it into the mutation |
+
+`disabled={pending}` is a comfort for the user, not a guard. A fast double-click, a second tab or a network retry still gets through. The key is the guard.
+
+Component state still dies on reload. Browser storage survives it:
+
+```js
+const k = `pay-key:${cartId}`;
+const key = sessionStorage.getItem(k) ?? crypto.randomUUID();
+sessionStorage.setItem(k, key); // delete it after the payment succeeds
+```
+
+That is lost if the user clears storage or switches device.
+
+### In a real shop: the server makes the key
+
+The strongest place for the key is the server, stored with the order. A real shop has one more hop than this lab:
+
+```
+browser  →  shop server  →  payment provider (Stripe)
+```
+
+In this lab, our server plays the payment provider. In a shop:
+
+1. **Checkout starts.** The shop server creates the order and its key in one row:
+
+   ```sql
+   INSERT INTO orders (id, amount, status, pay_key)
+   VALUES ($1, 49900, 'pending', gen_random_uuid());
+   ```
+
+2. **The browser's Pay sends the order id**, for example `POST /orders/123/pay`, not a key. The order row protects this hop. One request wins `UPDATE orders SET status = 'paying' WHERE id = $1 AND status = 'pending'`, the same "the database picks one owner" idea as our insert. A repeat on an order that is already paid returns the result instead of paying again.
+3. **The shop server calls the provider** with `Idempotency-Key: <pay_key>`, read from the row. Its own retries, a crash and a restart all reuse the stored key. A reload, a new tab or another device all load the same order, so they get the same key.
+4. **The provider keeps its own key table**, like `idempotency_keys` in this lab.
+
+Two tables, two jobs:
+
+| Table | Side | Answers |
+|---|---|---|
+| `orders.pay_key` | sender (the shop) | "Which key do I send for this intent?" |
+| `idempotency_keys` | receiver (the provider, this lab) | "What did I answer for this key?" |
+
+Three details:
+
+- **"Until the intent is done" means until a final state: success or a final failure.** A declined card is final for its key: retrying the same key replays the same decline. To try another card, start a new attempt with a new key. A common shape is a `payment_attempts` table with one row and one key per attempt, and the order is paid when one attempt succeeds.
+- **A changed cart or amount needs a new key.** The same key with a different body gets a 422.
+- **The next purchase is a new order, so it gets a new key.**
+
+### Many transactions
+
+Each transaction is its own intent, so it gets its own key. 100 payments a day means 100 keys and 100 rows. Retries of payment #37 reuse only #37's key. Two identical payments with two keys give two charges, which is correct.
+
+- **Size.** The key table holds about one TTL's worth of keys: keys per day × TTL in days. 100 a day is nothing. 100 million a day is still fine with a primary-key index; at that size, delete in batches or drop old daily partitions.
+- **Collisions.** Two random UUIDs matching is not a practical risk: you need about 2⁶¹ keys before a repeat becomes likely.
+- **Scope keys per account.** Store `(account_id, key)`, not `key` alone, so two customers can never collide and nobody can probe someone else's key. This lab uses global keys.
+- **Batch jobs.** A nightly job paying 100 vendors uses `payout:<job_id>:<vendor_id>` as the key. If the job crashes and runs again, it only pays the vendors it missed.
+
+---
+
+## 12. Where you'd use this for real
 
 - **Payment APIs.** Stripe takes an `Idempotency-Key` header on POST requests, replays the first result, and rejects a reused key with different parameters. Any API that moves money or sends something irreversible (emails, SMS, orders) wants the same.
 - **Calls to outside services.** When our server calls a payment processor, the processor needs a key too. Pass ours (or one derived from it) downstream, so the outside charge is also safe to retry.
@@ -253,7 +389,7 @@ These are the parts no tutorial warned about. Each one changed the code.
 
 ### Limits of this lab (good interview talking points)
 
-- **Keys are global.** Real systems scope keys per account, as `(account_id, key)`, so two customers cannot collide.
+- **Keys are global.** Real systems scope them per account (section 11, "Many transactions").
 - **The takeover checks our own table.** With a real outside processor, the recovery step would ask the processor "did a charge with this key happen?", or rely on the processor's own idempotency key.
 - **The lock timeout is a trade-off.** 30 s too short: a slow but alive owner gets taken over. The UNIQUE column then makes one of the two charge inserts fail, and that request recovers the other one's charge. 30 s too long: a client after a real crash waits longer.
 - **One step only.** Brandur Leach's design (the source this brief draws on) splits a request into several *recovery points*, so a takeover can resume halfway. Here the charge is the only step.
@@ -263,7 +399,7 @@ These are the parts no tutorial warned about. Each one changed the code.
 
 ---
 
-## 12. Reading the visualiser
+## 13. Reading the visualiser
 
 The page is a worked problem on squared paper.
 
@@ -282,7 +418,7 @@ The page is a worked problem on squared paper.
 
 ---
 
-## 13. API cheat sheet
+## 14. API cheat sheet
 
 | Route | What |
 |---|---|
@@ -328,6 +464,8 @@ The Makefile is the source of truth. The ones you need:
 
 - **Idempotent:** doing it twice has the same effect as doing it once. Pressing a lift button is idempotent. Paying is not, unless you add a key.
 - **Idempotency key:** a random string the client makes once per logical operation and sends on every retry of it.
+- **Intent:** the one thing the user means to do ("pay for order 123"), as opposed to an attempt (one HTTP request). One intent, one key.
+- **UUID:** a 128-bit identifier. Version 4 (`crypto.randomUUID()`) is 122 random bits, so two never match in practice.
 - **Retry:** sending the same request again after a failure or timeout.
 - **At least once:** a delivery promise where a message is never lost but may arrive more than once.
 - **Response:** the server's answer. "Lost response" means the work happened but the answer never reached the client.
