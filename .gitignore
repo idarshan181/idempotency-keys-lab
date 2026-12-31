@@ -15,3 +15,7 @@ coverage/
 .DS_Store
 .impeccable/
 .claude/
+
+# video work files (/brag)
+brag-output*/
+.hyperframes/
