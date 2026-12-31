@@ -75,8 +75,8 @@ class ChargeService {
    - `delayMs > 0`: sleep before anything else, so a concurrent request sees `in_progress`.
    - `validateCharge(body)` fails: `store.completeKey(key, 400, body)`. Event `rejected`. Return 400.
    - `crashAfterCharge`: `store.insertChargeOnly(...)` commits the charge alone, event `charge_created`, then `crash()`.
-   - Otherwise `store.createChargeAndComplete(key, clientKey, input, serialise)` in one transaction. Events `charge_created`, `response_stored`. Return 201 with `createdCharge: true`.
-   - A store error (anything not a validation failure): `store.deleteKey(key)` so a retry starts clean. Return 500 `{"error":"Internal error"}`, logged.
+   - Otherwise `store.createChargeAndComplete(key, clientKey, input, now, serialise)` in one transaction. Events `charge_created`, `response_stored`. Return 201 with `createdCharge: true`.
+   - A store error (anything not a validation failure): first `findChargeByKey(key)`, because the commit may have succeeded with its answer lost. A charge exists: store it as the key's response and return it with 201. None: `store.deleteKey(key)` so a retry starts clean, and return 500 `{"error":"Internal error"}`, logged.
 4. Conflict, read the row:
    - `request_hash` differs: 422 `{"error":"Idempotency-Key reused with a different request body"}`. Event `rejected`.
    - `completed`: return the stored code and body, `replayed: true`. Event `replayed`.
@@ -98,7 +98,7 @@ Hidden inside `ChargeService`: the decision table, the lock timeout, the takeove
 
 | Seam | Real adapter | Fake adapter (tests) | What varies |
 |---|---|---|---|
-| `KeyStore`: `insertKey(key, hash, now) -> boolean`, `getKey(key)`, `takeOver(key, oldLockedAt, now) -> boolean`, `completeKey(key, code, body)`, `deleteKey(key)`, `createChargeAndComplete(key, clientKey, input, serialise) -> {charge, body}`, `insertChargeOnly(key, clientKey, input) -> Charge`, `insertUnprotectedCharge(clientKey, input) -> Charge`, `findChargeByKey(key)`, `listCharges()`, `listKeys()`, `deleteKeysOlderThan(cutoff) -> string[]`, `truncate()` | `PgStore` (`pg.Pool`) | `MemStore` (two `Map`s; each method does its work with no `await` in the middle, so it is atomic the way one SQL statement is; optional `failNext()` to simulate a DB error) | where keys and charges live |
+| `KeyStore`: `insertKey(key, hash, now) -> boolean`, `getKey(key)`, `takeOver(key, oldLockedAt, now) -> boolean`, `completeKey(key, code, body)`, `deleteKey(key)`, `createChargeAndComplete(key, clientKey, input, now, serialise) -> {charge, body}`, `insertChargeOnly(key, clientKey, input, now) -> Charge`, `insertUnprotectedCharge(clientKey, input, now) -> Charge`, `findChargeByKey(key)`, `listCharges()`, `listKeys()`, `deleteKeysOlderThan(cutoff) -> string[]`, `truncate()` | `PgStore` (`pg.Pool`) | `MemStore` (two `Map`s; each method does its work with no `await` in the middle, so it is atomic the way one SQL statement is; optional `failNext()` to simulate a DB error) | where keys and charges live |
 | `Clock`: `now(): Date` | `systemClock` | `FakeClock` with `advance(ms)` | lock age, TTL |
 | `EventSink`: `emit(event)` | `EventBus` (Node `EventEmitter`) feeding SSE | array recorder | who sees events |
 | `crash` | logs, then `process.exit(1)` | throws `CrashSignal` | process death |

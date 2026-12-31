@@ -481,8 +481,8 @@ Point at every write arrow on your diagram and ask: **"What happens if this is s
 The page is a worked problem on squared paper.
 
 - **Margin:** each attempt gets a number (A1, A2, …) in order. Above each group is the request (key, amount, time) and a stamp for every active fault (DROP RESPONSE, DELAY 2 S, CRASH AFTER CHARGE, UNPROTECTED).
-- **Columns:** Received → Key → Charge → Response → Outcome. Each server event fills its own cell, written left to right.
-- **Where labels come from:** every cell is filled by a server event. The one exception is a closed socket: the client cannot see why it closed, so Dropped or Server died comes from the faults that were switched on when the attempt was sent.
+- **Columns:** Received → Key → Charge → Response → Outcome. The first four are filled by server events, Outcome by the browser.
+- **Where labels come from:** Received, Key, Charge and Response are filled by server events. Outcome is what the browser itself got back from its request. When the socket closed, the client cannot see why, so Dropped or Server died comes from the faults that were switched on when the attempt was sent.
 - **Cell meanings:**
   - solid outline: done
   - hatched: unresolved or unsafe (Conflict, Holding 2 s, `409 · in progress`, Resent by browser)
