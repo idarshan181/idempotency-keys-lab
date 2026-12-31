@@ -1,6 +1,8 @@
 # Idempotency keys lab
 
-Brief 13 from my System Design Build Plan. Language: TypeScript (Node 24, Fastify 5, Postgres 18).
+Brief 13 from my System Design Build Plan ([docs/BRIEF.md](docs/BRIEF.md)). Language: TypeScript (Node 24, Fastify 5, Postgres 18).
+
+There is a short video of this lab at [idarshan18.com/work](https://www.idarshan18.com/work).
 
 ## Run
 
@@ -26,4 +28,14 @@ The full walkthrough, with every switch explained: [docs/HOW-IT-WORKS.md](docs/H
 
 ## What I learned by breaking it
 
-(Fill in after step 5 of the walkthrough.)
+Not written yet. I fill this in after step 5 of [WALKTHROUGH.md](WALKTHROUGH.md).
+
+## How this was built
+
+I made this lab to learn the topic. I chose it and directed the work. Claude, an AI assistant, wrote the code and the docs.
+
+The study notes are for me to write, not Claude: "Core rule in my own words" and the predictions in [PLAN.md](PLAN.md), and "What I learned by breaking it" above. Blank ones are still to do.
+
+## Licence
+
+[MIT](LICENSE). The bundled fonts and libraries in `viz/` keep their own licences, next to their files.
